@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#171819">
+  <title>Cursed Kit</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: system-ui, sans-serif;
+      background: #171819;
+      color: #f4efe6;
+      --muted: #bcb8af;
+      --accent: #f6ce63;
+      --border: #45443f;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { width: min(100% - 2rem, 36rem); margin: 0 auto; padding: clamp(2rem, 8vw, 5rem) 0; }
+    header { margin-bottom: 2rem; }
+    h1 { font-size: clamp(3.5rem, 13vw, 6.5rem); line-height: .92; letter-spacing: -.075em; margin: 0 0 1rem; }
+    h2 { margin: 0; font-size: 1.55rem; }
+    p { line-height: 1.5; margin: .6rem 0 0; }
+    header p, .hint, .zone, small { color: var(--muted); }
+    .pads { list-style: none; display: grid; grid-template-columns: repeat(3, 1fr); gap: .5rem; padding: 0; margin: 0 0 1rem; }
+    .pads li { padding: .9rem .55rem; text-align: center; border: 1px solid var(--border); border-radius: .6rem; background: #202121; }
+    .pads li[aria-current="step"] { border-color: var(--accent); background: #37301e; }
+    .pads strong, .pads span { display: block; }
+    .zone { margin-top: .25rem; font-size: .82rem; }
+    .panel { border: 1px solid var(--border); border-radius: 1rem; padding: clamp(1rem, 5vw, 1.6rem); background: #202121; }
+    .readout { display: flex; justify-content: space-between; align-items: baseline; gap: .75rem; }
+    output { font-weight: 700; font-size: 1.55rem; font-variant-numeric: tabular-nums; color: var(--accent); white-space: nowrap; }
+    progress { display: block; width: 100%; height: .55rem; margin: 1rem 0; accent-color: var(--accent); }
+    button { font: inherit; font-weight: 700; border-radius: .5rem; border: 1px solid transparent; min-height: 3rem; padding: .6rem 1rem; cursor: pointer; }
+    #start { width: 100%; color: #171819; background: var(--accent); }
+    #start:disabled { opacity: .6; cursor: default; }
+    #stop, #download { width: 100%; margin-top: .55rem; border-color: var(--border); background: transparent; color: inherit; }
+    .hint, small { font-size: .9rem; }
+    small { display: block; margin-top: 1rem; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Cursed Kit</h1>
+      <p>Lay your phone faceup on a mattress or carpet with its top pointing away from you. Turn up the volume and have a lightweight hardcover book and your sticks ready.</p>
+    </header>
+
+    <ul class="pads" aria-label="Tap zones">
+      <li id="hihat-pad"><strong>Hi-hat</strong><span class="zone">Left of book</span></li>
+      <li id="snare-pad"><strong>Snare</strong><span class="zone">On the book</span></li>
+      <li id="bass-pad"><strong>Bass</strong><span class="zone">Right of book</span></li>
+    </ul>
+
+    <section class="panel" aria-label="Calibration">
+      <div class="readout">
+        <h2 id="stage">Ready to calibrate</h2>
+        <output id="seconds" aria-hidden="true" hidden></output>
+      </div>
+      <p id="instruction" class="hint" role="status">Start calibration, then center the book over the phone. After each tone sequence, tap the indicated zone lightly four times.</p>
+      <progress id="progress" aria-label="Current step progress" max="1" value="0"></progress>
+      <button id="start" type="button">Start calibration</button>
+      <button id="stop" type="button" hidden>Cancel calibration</button>
+      <button id="download" type="button" hidden>Download sensor log (CSV)</button>
+      <small id="counts" hidden></small>
+    </section>
+  </main>
+
+  <script>
+    const zones = [
+      { id: "snare", name: "Snare", where: "the center of the book", tones: 1 },
+      { id: "hihat", name: "Hi-hat", where: "the surface just left of the book", tones: 2 },
+      { id: "bass", name: "Bass", where: "the surface just right of the book", tones: 3 }
+    ];
+    const setupMs = 5000;
+    const recordingMs = 6000;
+    const toneSeconds = 0.12;
+    const toneSpacing = 0.23;
+    const fields = ["stage", "seconds", "instruction", "progress", "start", "stop", "download", "counts"];
+    const ui = Object.fromEntries(fields.map(id => [id, document.getElementById(id)]));
+    let audio;
+    let run;
+    let completed = [];
+
+    function show(title, instruction) {
+      ui.stage.textContent = title;
+      ui.instruction.textContent = instruction;
+    }
+
+    function releaseWakeLock(session) {
+      session.wakeLock?.release().catch(() => {});
+    }
+
+    function end(session, title, instruction) {
+      clearTimeout(session.timer);
+      cancelAnimationFrame(session.frame);
+      window.removeEventListener("devicemotion", session.onMotion);
+      for (const note of session.notes) note.stop();
+      releaseWakeLock(session);
+      run = null;
+      ui.start.disabled = false;
+      ui.stop.hidden = true;
+      ui.seconds.hidden = true;
+      for (const zone of zones) document.getElementById(zone.id + "-pad").removeAttribute("aria-current");
+      show(title, instruction);
+    }
+
+    function values(vector, keys) {
+      return keys.map(key => Number.isFinite(vector?.[key]) ? vector[key] : null);
+    }
+
+    function record(session, event) {
+      const now = performance.now();
+      if (!session.window || now >= session.window.until) return;
+      const reading = [
+        ...values(event.acceleration, ["x", "y", "z"]),
+        ...values(event.accelerationIncludingGravity, ["x", "y", "z"]),
+        ...values(event.rotationRate, ["alpha", "beta", "gamma"])
+      ];
+      if (reading.every(value => value === null)) return;
+      session.window.rows.push([session.window.zone.id, (now - session.window.from).toFixed(2), ...reading]);
+    }
+
+    function tones(session, count) {
+      for (let i = 0; i < count; i++) {
+        const at = audio.currentTime + 0.02 + i * toneSpacing;
+        const oscillator = audio.createOscillator();
+        const volume = audio.createGain();
+        oscillator.frequency.value = 760;
+        volume.gain.setValueAtTime(0.001, at);
+        volume.gain.exponentialRampToValueAtTime(0.25, at + 0.012);
+        volume.gain.exponentialRampToValueAtTime(0.001, at + toneSeconds);
+        oscillator.connect(volume).connect(audio.destination);
+        session.notes.add(oscillator);
+        oscillator.onended = () => {
+          session.notes.delete(oscillator);
+          oscillator.disconnect();
+          volume.disconnect();
+        };
+        oscillator.start(at);
+        oscillator.stop(at + toneSeconds);
+      }
+      return (0.02 + (count - 1) * toneSpacing + toneSeconds) * 1000;
+    }
+
+    function wait(session, duration, next, countdown = true) {
+      const from = performance.now();
+      const until = from + duration;
+      ui.seconds.hidden = !countdown;
+      cancelAnimationFrame(session.frame);
+      if (countdown) {
+        const draw = () => {
+          if (run !== session) return;
+          const elapsed = Math.min(performance.now() - from, duration);
+          ui.seconds.textContent = Math.ceil((duration - elapsed) / 1000) + " s";
+          ui.progress.value = elapsed / duration;
+          if (elapsed < duration) session.frame = requestAnimationFrame(draw);
+        };
+        draw();
+      }
+      session.timer = setTimeout(() => {
+        if (run === session) next();
+      }, duration);
+    }
+
+    function finish(session) {
+      const counts = session.windows.map(window => window.rows.length);
+      completed = session.windows.flatMap(window => window.rows);
+      ui.progress.value = 1;
+      ui.counts.textContent = zones.map((zone, index) => zone.name + " " + counts[index]).join(" · ") + " samples";
+      ui.counts.hidden = false;
+      ui.download.hidden = completed.length === 0;
+      if (counts.every(count => count === 0)) {
+        end(session, "No motion data", "Try opening this page directly in Chrome on your phone and check that motion sensors are allowed.");
+      } else if (counts.some(count => count === 0)) {
+        end(session, "Calibration incomplete", "A recording window received no sensor data. You can download the samples captured or run calibration again.");
+      } else {
+        end(session, "Calibration recorded", "Lift the book to download the motion data from all three zones.");
+      }
+    }
+
+    function cue(session, index) {
+      if (index === zones.length) {
+        finish(session);
+        return;
+      }
+      const zone = zones[index];
+      for (const pad of zones) document.getElementById(pad.id + "-pad").removeAttribute("aria-current");
+      document.getElementById(zone.id + "-pad").setAttribute("aria-current", "step");
+      ui.progress.value = 0;
+      show(zone.name, "Tap " + zone.where + " four times after the cue.");
+      wait(session, tones(session, zone.tones), () => {
+        const from = performance.now();
+        session.window = { zone, from, until: from + recordingMs, rows: [] };
+        session.windows.push(session.window);
+        show(zone.name, "Tap " + zone.where + " four times now.");
+        wait(session, recordingMs, () => {
+          session.window = null;
+          cue(session, index + 1);
+        });
+      }, false);
+    }
+
+    ui.start.addEventListener("click", async () => {
+      if (run) return;
+      if (!window.isSecureContext || !window.DeviceMotionEvent) {
+        show("Motion sensors unavailable", "Open the HTTPS page directly in a phone browser that supports motion sensors.");
+        return;
+      }
+
+      const session = { notes: new Set(), windows: [], window: null };
+      session.onMotion = event => record(session, event);
+      run = session;
+      completed = [];
+      ui.start.disabled = true;
+      ui.download.hidden = true;
+      ui.counts.hidden = true;
+      ui.progress.value = 0;
+
+      try {
+        audio ??= new (window.AudioContext || window.webkitAudioContext)();
+        const audioReady = audio.resume();
+        const motionReady = typeof DeviceMotionEvent.requestPermission === "function"
+          ? DeviceMotionEvent.requestPermission() : Promise.resolve("granted");
+        const [, permission] = await Promise.all([audioReady, motionReady]);
+        if (run !== session) return;
+        if (permission !== "granted") {
+          end(session, "Motion access denied", "Allow motion access in your browser to calibrate.");
+          return;
+        }
+      } catch {
+        if (run === session) end(session, "Couldn’t start calibration", "Check your browser’s motion and audio settings, then try again.");
+        return;
+      }
+
+      window.addEventListener("devicemotion", session.onMotion);
+      ui.stop.hidden = false;
+      show("Place the book", "Center it over the phone. Wait for one tone before tapping the snare.");
+      navigator.wakeLock?.request("screen").then(lock => {
+        session.wakeLock = lock;
+        if (run !== session) releaseWakeLock(session);
+      }).catch(() => {});
+      wait(session, setupMs, () => cue(session, 0));
+    });
+
+    ui.stop.addEventListener("click", () => {
+      if (run) end(run, "Calibration canceled", "Start again when the phone and book are ready.");
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden && run) end(run, "Calibration interrupted", "Keep this page open and the screen awake while recording. Start again to capture all three zones.");
+    });
+
+    ui.download.addEventListener("click", () => {
+      const header = "zone,elapsed_ms,ax_m_s2,ay_m_s2,az_m_s2,gx_m_s2,gy_m_s2,gz_m_s2,alpha_deg_s,beta_deg_s,gamma_deg_s";
+      const csv = [header, ...completed.map(row => row.join(","))].join("\n");
+      const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "cursed-kit-calibration.csv";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+  </script>
+</body>
+</html>
