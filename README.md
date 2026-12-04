@@ -23,9 +23,9 @@ Open the [calibration page](https://alexhspitzer-alt.github.io/cursed-kit/) on y
 3. After **two tones**, tap the center of the book four times for **hi-hat**.
 4. After **three tones**, tap the surface to the right of the book four times for **bass**.
 
-You have six seconds after each cue. Space the four taps out and let the phone settle between taps.
+Wait until each cue finishes. You have six seconds to make four light taps, about one per second. Then keep still and listen for the next cue.
 
-After the last window, lift the book and tap **Calculate hit profiles**. The page looks for four distinct motion peaks per zone and averages their sensor patterns. It also checks how often each tap matches its own zone using the other taps. If a zone has a different number of candidate taps or the signatures overlap, run calibration again.
+After the bass window, listen for **two beeps, a pause, and two more beeps**. Then lift the book and tap **Calculate hit profiles**. The page looks for four distinct motion peaks per zone and averages their sensor patterns. It also checks how often each tap matches its own zone using the other taps. If a zone has a different number of candidate taps or the signatures overlap, run calibration again.
 
 ## Play
 
