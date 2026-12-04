@@ -306,14 +306,42 @@
       return Math.hypot(...motion.map((value, i) => value / noise[i]));
     }
 
-    function hitSignature(samples, time, channels) {
-      const nearby = samples.filter(sample => Math.abs(sample.time - time) <= 45);
-      // Use the largest signed swing near the impact and normalize away strike force.
-      return normalize(channels.map(({ scale }, i) =>
-        nearby.reduce((peak, sample) =>
-          Math.abs(sample.motion[i]) > Math.abs(peak) ? sample.motion[i] : peak, 0
-        ) / scale
-      ));
+    const reboundEndMs = 85;
+
+    function hitOnset(samples, peakTime, threshold) {
+      let index = samples.findIndex(sample => sample.time === peakTime);
+      while (index > 0 && peakTime - samples[index - 1].time <= 65 &&
+        samples[index - 1].strength >= threshold * 0.4) {
+        index--;
+      }
+      return samples[index].time;
+    }
+
+    function dot(left, right) {
+      return left.reduce((sum, value, i) => sum + value * right[i], 0);
+    }
+
+    function hitSignature(samples, onset, channels) {
+      const phases = samples.filter(sample => sample.time >= onset && sample.time <= onset + reboundEndMs)
+        .map(sample => ({
+          elapsed: sample.time - onset,
+          motion: sample.motion.map((value, i) => value / channels[i].scale)
+        }));
+      const first = phases[0].motion;
+      const impact = normalize(first);
+      const minimumRebound = Math.hypot(...first) * 0.25;
+      let rebound = null;
+      let reversal = 0;
+      for (const sample of phases) {
+        if (sample.elapsed < 12 || Math.hypot(...sample.motion) < minimumRebound) continue;
+        const direction = normalize(sample.motion);
+        const opposite = -dot(impact, direction);
+        if (opposite > Math.max(0.2, reversal)) {
+          reversal = opposite;
+          rebound = direction;
+        }
+      }
+      return { impact, rebound };
     }
 
     function findHits(rows, channels) {
@@ -340,20 +368,31 @@
       const hits = [];
       for (const candidate of candidates) {
         if (hits.some(hit => Math.abs(hit.time - candidate.time) < minHitGapMs)) continue;
-        const signature = hitSignature(samples, candidate.time, channels);
+        const onset = hitOnset(samples, candidate.time, cutoff);
+        const signature = hitSignature(samples, onset, channels);
         hits.push({ time: candidate.time, signature });
       }
       return { hits: hits.sort((a, b) => a.time - b.time), available: true };
     }
 
+    function averageDirection(vectors) {
+      return normalize(vectors[0].map((_, i) => vectors.reduce((sum, vector) => sum + vector[i], 0)));
+    }
+
     function averageSignature(hits) {
-      return normalize(hits[0].signature.map((_, i) =>
-        hits.reduce((sum, hit) => sum + hit.signature[i], 0)
-      ));
+      const impacts = hits.map(hit => hit.signature.impact);
+      const rebounds = hits.map(hit => hit.signature.rebound).filter(Boolean);
+      return {
+        impact: averageDirection(impacts),
+        rebound: rebounds.length >= Math.ceil(hits.length / 2)
+          ? averageDirection(rebounds) : null
+      };
     }
 
     function signatureSimilarity(left, right) {
-      return left.reduce((sum, value, i) => sum + value * right[i], 0);
+      const impact = dot(left.impact, right.impact);
+      if (!left.rebound || !right.rebound) return impact;
+      return 0.65 * impact + 0.35 * dot(left.rebound, right.rebound);
     }
 
     function matchingHits(profiles, zoneIndex) {
@@ -387,11 +426,11 @@
         const details = document.createElement("span");
         label.textContent = zone.name;
         if (profile.signature) {
-          const largest = profile.signature.reduce((best, value, i) =>
-            Math.abs(value) > Math.abs(profile.signature[best]) ? i : best, 0
+          const largest = profile.signature.impact.reduce((best, value, i) =>
+            Math.abs(value) > Math.abs(profile.signature.impact[best]) ? i : best, 0
           );
-          const consistent = Math.abs(profile.signature[largest]) > 0;
-          const axis = consistent ? "strongest axis " + channels[largest].name : "inconsistent motion direction";
+          const consistent = Math.abs(profile.signature.impact[largest]) > 0;
+          const axis = consistent ? "strongest initial axis " + channels[largest].name : "inconsistent motion direction";
           const match = allReady ? " · " + checks[index] + "/4 matched this zone" : "";
           details.textContent = "4 candidate taps · " + axis + match;
         } else {
@@ -474,13 +513,12 @@
       const motion = axes.map((value, i) => value - session.baseline[i]);
       const strength = motionStrength(motion, session.noise);
       const sample = { time, motion, strength };
-      session.recent = session.recent.filter(previous => time - previous.time <= 125);
+      session.recent = session.recent.filter(previous => time - previous.time <= 180);
       session.recent.push(sample);
 
       if (session.peak) {
-        if (strength > session.peak.strength) session.peak = sample;
-        if (time - session.peak.time < 35 && time - session.onset < 65) return;
-        const signature = hitSignature(session.recent, session.peak.time, session.kit.channels);
+        if (time - session.onset < reboundEndMs) return;
+        const signature = hitSignature(session.recent, session.onset, session.kit.channels);
         const ranks = session.kit.signatures.map((profile, index) => ({
           index, score: signatureSimilarity(signature, profile)
         })).sort((a, b) => b.score - a.score);
@@ -499,7 +537,7 @@
       }
       if (session.armed && time >= session.rearmAt && strength >= session.threshold) {
         session.armed = false;
-        session.onset = time;
+        session.onset = hitOnset(session.recent, time, session.threshold);
         session.peak = sample;
       }
     }
