@@ -45,6 +45,10 @@
     .profiles ul { list-style: none; margin: .5rem 0 0; padding: 0; }
     .profiles li { padding: .65rem 0; border-bottom: 1px solid var(--border); }
     .profiles li span { display: block; color: var(--muted); font-size: .9rem; }
+    #cue-guide { margin-top: 1rem; line-height: 1.5; }
+    #cue-guide summary { cursor: pointer; font-weight: 700; }
+    #cue-guide ol { margin: .5rem 0; padding-left: 1.5rem; }
+    #cue-guide li + li { margin-top: .4rem; }
     [hidden] { display: none !important; }
   </style>
 </head>
@@ -66,7 +70,18 @@
         <h2 id="stage">Ready to calibrate</h2>
         <output id="seconds" aria-hidden="true" hidden></output>
       </div>
-      <p id="instruction" class="hint" role="status">Start calibration, then center the book over the phone. After each tone sequence, tap the indicated zone lightly four times.</p>
+      <p id="instruction" class="hint" role="status">Read the cues below before covering the screen.</p>
+      <details open id="cue-guide">
+        <summary>Calibration cues</summary>
+        <ol>
+          <li>Turn up your media volume. Tap <strong>Start calibration</strong> and use the first <strong>5 seconds</strong> to center the book over the phone.</li>
+          <li><strong>One beep:</strong> tap the surface just left of the book four times for snare.</li>
+          <li><strong>Two quick beeps:</strong> tap the center of the book four times for hi-hat.</li>
+          <li><strong>Three quick beeps:</strong> tap the surface just right of the book four times for bass.</li>
+          <li><strong>Two beeps, pause, two beeps:</strong> calibration is done. Lift the book and tap <strong>Calculate hit profiles</strong>.</li>
+        </ol>
+        <p class="hint">Wait until each cue finishes. You have six seconds to make four light, evenly spaced taps, about one per second. Then hold still and listen for the next cue.</p>
+      </details>
       <progress id="progress" aria-label="Current step progress" max="1" value="0"></progress>
       <button id="rock" type="button" hidden>Rock!</button>
       <button id="analyze" type="button" hidden>Calculate hit profiles</button>
@@ -146,9 +161,12 @@
       session.window.rows.push([session.window.zone.id, (now - session.window.from).toFixed(2), ...reading]);
     }
 
-    function tones(session, count) {
-      for (let i = 0; i < count; i++) {
-        const at = audio.currentTime + 0.02 + i * toneSpacing;
+    function tones(session, count, secondPair = false) {
+      const offsets = Array.from({ length: count }, (_, i) => i * toneSpacing);
+      if (secondPair) offsets.push(1.05, 1.05 + toneSpacing);
+      const start = audio.currentTime + 0.02;
+      for (const offset of offsets) {
+        const at = start + offset;
         const oscillator = audio.createOscillator();
         const volume = audio.createGain();
         oscillator.frequency.value = 760;
@@ -165,7 +183,7 @@
         oscillator.start(at);
         oscillator.stop(at + toneSeconds);
       }
-      return (0.02 + (count - 1) * toneSpacing + toneSeconds) * 1000;
+      return (0.02 + offsets.at(-1) + toneSeconds) * 1000;
     }
 
     function wait(session, duration, next, countdown = true) {
@@ -499,7 +517,8 @@
 
     function cue(session, index) {
       if (index === zones.length) {
-        finish(session);
+        show("Calibration complete", "Lift the book after the two pairs of beeps.");
+        wait(session, tones(session, 2, true) + 50, () => finish(session), false);
         return;
       }
       const zone = zones[index];
@@ -530,6 +549,7 @@
       session.onMotion = event => record(session, event);
       run = session;
       completed = [];
+      document.getElementById("cue-guide").open = false;
       kit = null;
       ui.start.disabled = true;
       ui.download.hidden = true;
