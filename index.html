@@ -33,11 +33,17 @@
     output { font-weight: 700; font-size: 1.55rem; font-variant-numeric: tabular-nums; color: var(--accent); white-space: nowrap; }
     progress { display: block; width: 100%; height: .55rem; margin: 1rem 0; accent-color: var(--accent); }
     button { font: inherit; font-weight: 700; border-radius: .5rem; border: 1px solid transparent; min-height: 3rem; padding: .6rem 1rem; cursor: pointer; }
-    #start { width: 100%; color: #171819; background: var(--accent); }
+    #start, #analyze { width: 100%; color: #171819; background: var(--accent); }
+    #analyze { margin-bottom: .55rem; }
+    .panel:has(#analyze:not([hidden])) #start { border-color: var(--border); background: transparent; color: inherit; }
     #start:disabled { opacity: .6; cursor: default; }
     #stop, #download { width: 100%; margin-top: .55rem; border-color: var(--border); background: transparent; color: inherit; }
     .hint, small { font-size: .9rem; }
     small { display: block; margin-top: 1rem; }
+    .profiles { margin-top: 1rem; }
+    .profiles ul { list-style: none; margin: .5rem 0 0; padding: 0; }
+    .profiles li { padding: .65rem 0; border-bottom: 1px solid var(--border); }
+    .profiles li span { display: block; color: var(--muted); font-size: .9rem; }
     [hidden] { display: none !important; }
   </style>
 </head>
@@ -49,8 +55,8 @@
     </header>
 
     <ul class="pads" aria-label="Tap zones">
-      <li id="hihat-pad"><strong>Hi-hat</strong><span class="zone">Left of book · 2 tones</span></li>
-      <li id="snare-pad"><strong>Snare</strong><span class="zone">On the book · 1 tone</span></li>
+      <li id="snare-pad"><strong>Snare</strong><span class="zone">Left of book · 1 tone</span></li>
+      <li id="hihat-pad"><strong>Hi-hat</strong><span class="zone">On the book · 2 tones</span></li>
       <li id="bass-pad"><strong>Bass</strong><span class="zone">Right of book · 3 tones</span></li>
     </ul>
 
@@ -61,24 +67,31 @@
       </div>
       <p id="instruction" class="hint" role="status">Start calibration, then center the book over the phone. After each tone sequence, tap the indicated zone lightly four times.</p>
       <progress id="progress" aria-label="Current step progress" max="1" value="0"></progress>
+      <button id="analyze" type="button" hidden>Calculate hit profiles</button>
       <button id="start" type="button">Start calibration</button>
       <button id="stop" type="button" hidden>Cancel calibration</button>
       <button id="download" type="button" hidden>Download sensor log (CSV)</button>
       <small id="counts" hidden></small>
+      <section id="profiles" class="profiles" aria-label="Hit profiles" aria-live="polite" hidden>
+        <h2>Hit profiles</h2>
+        <p id="profile-status" class="hint"></p>
+        <ul id="profile-list"></ul>
+      </section>
     </section>
   </main>
 
   <script>
     const zones = [
-      { id: "snare", name: "Snare", where: "the center of the book", tones: 1 },
-      { id: "hihat", name: "Hi-hat", where: "the surface just left of the book", tones: 2 },
+      { id: "snare", name: "Snare", where: "the surface just left of the book", tones: 1 },
+      { id: "hihat", name: "Hi-hat", where: "the center of the book", tones: 2 },
       { id: "bass", name: "Bass", where: "the surface just right of the book", tones: 3 }
     ];
     const setupMs = 5000;
     const recordingMs = 6000;
     const toneSeconds = 0.12;
     const toneSpacing = 0.23;
-    const fields = ["stage", "seconds", "instruction", "progress", "start", "stop", "download", "counts"];
+    const fields = ["stage", "seconds", "instruction", "progress", "start", "stop", "download", "counts",
+      "analyze", "profiles", "profile-status", "profile-list"];
     const ui = Object.fromEntries(fields.map(id => [id, document.getElementById(id)]));
     let audio;
     let run;
@@ -172,14 +185,149 @@
       ui.counts.textContent = zones.map((zone, index) => zone.name + " " + counts[index]).join(" · ") + " samples";
       ui.counts.hidden = false;
       ui.download.hidden = completed.length === 0;
+      ui.analyze.hidden = completed.length === 0;
       if (counts.every(count => count === 0)) {
         end(session, "No motion data", "Try opening this page directly in Chrome on your phone and check that motion sensors are allowed.");
       } else if (counts.some(count => count === 0)) {
         end(session, "Calibration incomplete", "A recording window received no sensor data. You can download the samples captured or run calibration again.");
       } else {
-        end(session, "Calibration recorded", "Lift the book to download the motion data from all three zones.");
+        end(session, "Calibration recorded", "Lift the book, then calculate hit profiles or download the raw motion data.");
       }
     }
+
+    const hitChannels = [
+      { name: "Acceleration X", columns: [2, 5], noiseFloor: 0.08, scale: 0.35 },
+      { name: "Acceleration Y", columns: [3, 6], noiseFloor: 0.08, scale: 0.35 },
+      { name: "Acceleration Z", columns: [4, 7], noiseFloor: 0.08, scale: 0.35 },
+      { name: "Rotation α", columns: [8], noiseFloor: 1.5, scale: 8 },
+      { name: "Rotation β", columns: [9], noiseFloor: 1.5, scale: 8 },
+      { name: "Rotation γ", columns: [10], noiseFloor: 1.5, scale: 8 }
+    ];
+    const expectedHits = 4;
+    const minHitGapMs = 260;
+
+    function median(values) {
+      const sorted = [...values].sort((a, b) => a - b);
+      const mid = Math.floor(sorted.length / 2);
+      return (sorted[mid] + sorted[Math.ceil(sorted.length / 2) - 1]) / 2;
+    }
+
+    function motionChannels(windows) {
+      // Compare like with like across all zones. Some browsers only supply acceleration with gravity.
+      return hitChannels.flatMap(channel => {
+        const column = channel.columns.find(index => windows.every(rows =>
+          rows.length > 0 && rows.filter(row => Number.isFinite(row[index])).length >= rows.length * 0.9
+        ));
+        return column === undefined ? [] : [{ ...channel, column }];
+      });
+    }
+
+    function normalize(vector) {
+      const length = Math.hypot(...vector);
+      return vector.map(value => length ? value / length : 0);
+    }
+
+    function findHits(rows, channels) {
+      const complete = rows.filter(row => channels.every(channel => Number.isFinite(row[channel.column])));
+      if (!channels.length || complete.length < 30) return { hits: [], available: false };
+
+      const baseline = channels.map(({ column }) => median(complete.map(row => row[column])));
+      const samples = complete.map(row => ({
+        time: Number(row[1]),
+        motion: channels.map(({ column }, i) => row[column] - baseline[i])
+      }));
+      const noise = channels.map(({ noiseFloor }, i) =>
+        Math.max(noiseFloor, 1.4826 * median(samples.map(sample => Math.abs(sample.motion[i]))))
+      );
+      for (const sample of samples) {
+        sample.strength = Math.hypot(...sample.motion.map((value, i) => value / noise[i]));
+      }
+
+      const strengths = samples.map(sample => sample.strength);
+      const activity = median(strengths);
+      const cutoff = Math.max(6, activity + 6 * 1.4826 * median(strengths.map(value => Math.abs(value - activity))));
+      const candidates = samples.filter((sample, i) => sample.strength >= cutoff &&
+        sample.strength > (samples[i - 1]?.strength ?? 0) &&
+        sample.strength >= (samples[i + 1]?.strength ?? 0)
+      ).sort((a, b) => b.strength - a.strength);
+      const hits = [];
+      for (const candidate of candidates) {
+        if (hits.some(hit => Math.abs(hit.time - candidate.time) < minHitGapMs)) continue;
+        // Capture the largest signed swing on each axis near the impact. Normalize away strike force.
+        const nearby = samples.filter(sample => Math.abs(sample.time - candidate.time) <= 45);
+        const signature = normalize(channels.map(({ scale }, i) =>
+          nearby.reduce((peak, sample) =>
+            Math.abs(sample.motion[i]) > Math.abs(peak) ? sample.motion[i] : peak, 0
+          ) / scale
+        ));
+        hits.push({ time: candidate.time, signature });
+      }
+      return { hits: hits.sort((a, b) => a.time - b.time), available: true };
+    }
+
+    function averageSignature(hits) {
+      return normalize(hits[0].signature.map((_, i) =>
+        hits.reduce((sum, hit) => sum + hit.signature[i], 0)
+      ));
+    }
+
+    function signatureSimilarity(left, right) {
+      return left.reduce((sum, value, i) => sum + value * right[i], 0);
+    }
+
+    function matchingHits(profiles, zoneIndex) {
+      const { hits } = profiles[zoneIndex];
+      return hits.filter(hit => {
+        const scores = profiles.map(({ hits: otherHits, signature }, i) => signatureSimilarity(hit.signature,
+          i === zoneIndex ? averageSignature(otherHits.filter(other => other !== hit)) : signature
+        ));
+        return scores.every((score, i) => i === zoneIndex || scores[zoneIndex] > score + 0.05);
+      }).length;
+    }
+
+    ui.analyze.addEventListener("click", () => {
+      const windows = zones.map(zone => completed.filter(row => row[0] === zone.id));
+      const recorded = windows.filter(rows => rows.length > 0);
+      const channels = motionChannels(recorded);
+      const profiles = windows.map(rows => {
+        const result = findHits(rows, channels);
+        const signature = result.hits.length === expectedHits ? averageSignature(result.hits) : null;
+        return { ...result, signature };
+      });
+      const allReady = profiles.every(profile => profile.signature);
+      const checks = allReady ? profiles.map((_, i) => matchingHits(profiles, i)) : [];
+      ui["profile-list"].replaceChildren();
+      for (const [index, zone] of zones.entries()) {
+        const profile = profiles[index];
+        const item = document.createElement("li");
+        const label = document.createElement("strong");
+        const details = document.createElement("span");
+        label.textContent = zone.name;
+        if (profile.signature) {
+          const largest = profile.signature.reduce((best, value, i) =>
+            Math.abs(value) > Math.abs(profile.signature[best]) ? i : best, 0
+          );
+          const consistent = Math.abs(profile.signature[largest]) > 0;
+          const axis = consistent ? "strongest axis " + channels[largest].name : "inconsistent motion direction";
+          const match = allReady ? " · " + checks[index] + "/4 matched this zone" : "";
+          details.textContent = "4 candidate taps · " + axis + match;
+        } else {
+          details.textContent = profile.available
+            ? profile.hits.length + " candidate taps · expected 4"
+            : "Too few usable motion samples";
+        }
+        item.append(label, details);
+        ui["profile-list"].append(item);
+      }
+      if (allReady) {
+        const total = checks.reduce((sum, count) => sum + count, 0);
+        ui["profile-status"].textContent = total + "/12 taps matched their recorded zones when checked against the other taps. " +
+          (total < 12 ? "Some signatures overlap. Repeat with four evenly spaced taps per zone." : "These profiles describe this calibration run.");
+      } else {
+        ui["profile-status"].textContent = "Repeat calibration with four evenly spaced taps per zone and keep the phone still between taps.";
+      }
+      ui.profiles.hidden = false;
+    });
 
     function cue(session, index) {
       if (index === zones.length) {
@@ -216,6 +364,9 @@
       completed = [];
       ui.start.disabled = true;
       ui.download.hidden = true;
+      ui.analyze.hidden = true;
+      ui.profiles.hidden = true;
+      ui["profile-list"].replaceChildren();
       ui.counts.hidden = true;
       ui.progress.value = 0;
 
