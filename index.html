@@ -33,9 +33,10 @@
     output { font-weight: 700; font-size: 1.55rem; font-variant-numeric: tabular-nums; color: var(--accent); white-space: nowrap; }
     progress { display: block; width: 100%; height: .55rem; margin: 1rem 0; accent-color: var(--accent); }
     button { font: inherit; font-weight: 700; border-radius: .5rem; border: 1px solid transparent; min-height: 3rem; padding: .6rem 1rem; cursor: pointer; }
-    #start, #analyze { width: 100%; color: #171819; background: var(--accent); }
-    #analyze { margin-bottom: .55rem; }
-    .panel:has(#analyze:not([hidden])) #start { border-color: var(--border); background: transparent; color: inherit; }
+    #start, #analyze, #rock { width: 100%; color: #171819; background: var(--accent); }
+    #analyze, #rock { margin-bottom: .55rem; }
+    .panel:has(#analyze:not([hidden])) #start,
+    .panel:has(#rock:not([hidden])) #analyze { border-color: var(--border); background: transparent; color: inherit; }
     #start:disabled { opacity: .6; cursor: default; }
     #stop, #download { width: 100%; margin-top: .55rem; border-color: var(--border); background: transparent; color: inherit; }
     .hint, small { font-size: .9rem; }
@@ -67,6 +68,7 @@
       </div>
       <p id="instruction" class="hint" role="status">Start calibration, then center the book over the phone. After each tone sequence, tap the indicated zone lightly four times.</p>
       <progress id="progress" aria-label="Current step progress" max="1" value="0"></progress>
+      <button id="rock" type="button" hidden>Rock!</button>
       <button id="analyze" type="button" hidden>Calculate hit profiles</button>
       <button id="start" type="button">Start calibration</button>
       <button id="stop" type="button" hidden>Cancel calibration</button>
@@ -91,11 +93,13 @@
     const toneSeconds = 0.12;
     const toneSpacing = 0.23;
     const fields = ["stage", "seconds", "instruction", "progress", "start", "stop", "download", "counts",
-      "analyze", "profiles", "profile-status", "profile-list"];
+      "analyze", "rock", "profiles", "profile-status", "profile-list"];
     const ui = Object.fromEntries(fields.map(id => [id, document.getElementById(id)]));
     let audio;
     let run;
     let completed = [];
+    let kit;
+    let drumSamples;
 
     function show(title, instruction) {
       ui.stage.textContent = title;
@@ -116,6 +120,8 @@
       ui.start.disabled = false;
       ui.stop.hidden = true;
       ui.seconds.hidden = true;
+      ui.analyze.disabled = false;
+      ui.rock.hidden = !kit;
       for (const zone of zones) document.getElementById(zone.id + "-pad").removeAttribute("aria-current");
       show(title, instruction);
     }
@@ -124,14 +130,18 @@
       return keys.map(key => Number.isFinite(vector?.[key]) ? vector[key] : null);
     }
 
-    function record(session, event) {
-      const now = performance.now();
-      if (!session.window || now >= session.window.until) return;
-      const reading = [
+    function motionValues(event) {
+      return [
         ...values(event.acceleration, ["x", "y", "z"]),
         ...values(event.accelerationIncludingGravity, ["x", "y", "z"]),
         ...values(event.rotationRate, ["alpha", "beta", "gamma"])
       ];
+    }
+
+    function record(session, event) {
+      const now = performance.now();
+      if (!session.window || now >= session.window.until) return;
+      const reading = motionValues(event);
       if (reading.every(value => value === null)) return;
       session.window.rows.push([session.window.zone.id, (now - session.window.from).toFixed(2), ...reading]);
     }
@@ -227,6 +237,26 @@
       return vector.map(value => length ? value / length : 0);
     }
 
+    function motionNoise(samples, channels) {
+      return channels.map(({ noiseFloor }, i) =>
+        Math.max(noiseFloor, 1.4826 * median(samples.map(sample => Math.abs(sample.motion[i]))))
+      );
+    }
+
+    function motionStrength(motion, noise) {
+      return Math.hypot(...motion.map((value, i) => value / noise[i]));
+    }
+
+    function hitSignature(samples, time, channels) {
+      const nearby = samples.filter(sample => Math.abs(sample.time - time) <= 45);
+      // Use the largest signed swing near the impact and normalize away strike force.
+      return normalize(channels.map(({ scale }, i) =>
+        nearby.reduce((peak, sample) =>
+          Math.abs(sample.motion[i]) > Math.abs(peak) ? sample.motion[i] : peak, 0
+        ) / scale
+      ));
+    }
+
     function findHits(rows, channels) {
       const complete = rows.filter(row => channels.every(channel => Number.isFinite(row[channel.column])));
       if (!channels.length || complete.length < 30) return { hits: [], available: false };
@@ -236,11 +266,9 @@
         time: Number(row[1]),
         motion: channels.map(({ column }, i) => row[column] - baseline[i])
       }));
-      const noise = channels.map(({ noiseFloor }, i) =>
-        Math.max(noiseFloor, 1.4826 * median(samples.map(sample => Math.abs(sample.motion[i]))))
-      );
+      const noise = motionNoise(samples, channels);
       for (const sample of samples) {
-        sample.strength = Math.hypot(...sample.motion.map((value, i) => value / noise[i]));
+        sample.strength = motionStrength(sample.motion, noise);
       }
 
       const strengths = samples.map(sample => sample.strength);
@@ -253,13 +281,7 @@
       const hits = [];
       for (const candidate of candidates) {
         if (hits.some(hit => Math.abs(hit.time - candidate.time) < minHitGapMs)) continue;
-        // Capture the largest signed swing on each axis near the impact. Normalize away strike force.
-        const nearby = samples.filter(sample => Math.abs(sample.time - candidate.time) <= 45);
-        const signature = normalize(channels.map(({ scale }, i) =>
-          nearby.reduce((peak, sample) =>
-            Math.abs(sample.motion[i]) > Math.abs(peak) ? sample.motion[i] : peak, 0
-          ) / scale
-        ));
+        const signature = hitSignature(samples, candidate.time, channels);
         hits.push({ time: candidate.time, signature });
       }
       return { hits: hits.sort((a, b) => a.time - b.time), available: true };
@@ -296,6 +318,8 @@
       });
       const allReady = profiles.every(profile => profile.signature);
       const checks = allReady ? profiles.map((_, i) => matchingHits(profiles, i)) : [];
+      kit = allReady ? { channels, signatures: profiles.map(profile => profile.signature) } : null;
+      ui.rock.hidden = !kit;
       ui["profile-list"].replaceChildren();
       for (const [index, zone] of zones.entries()) {
         const profile = profiles[index];
@@ -322,11 +346,155 @@
       if (allReady) {
         const total = checks.reduce((sum, count) => sum + count, 0);
         ui["profile-status"].textContent = total + "/12 taps matched their recorded zones when checked against the other taps. " +
-          (total < 12 ? "Some signatures overlap. Repeat with four evenly spaced taps per zone." : "These profiles describe this calibration run.");
+          (total < 12 ? "Try Rock! or recalibrate if hits are missed or play the wrong drum." : "Tap Rock! to play.");
       } else {
         ui["profile-status"].textContent = "Repeat calibration with four evenly spaced taps per zone and keep the phone still between taps.";
       }
       ui.profiles.hidden = false;
+    });
+
+    function createDrumSamples() {
+      const rate = audio.sampleRate;
+      return [0.19, 0.10, 0.33].map((duration, drum) => {
+        const buffer = audio.createBuffer(1, Math.ceil(rate * duration), rate);
+        const samples = buffer.getChannelData(0);
+        const hatPartials = [3110, 4147, 5369, 6971, 8543].filter(frequency => frequency < rate / 2);
+        let previousNoise = 0;
+        for (let i = 0; i < samples.length; i++) {
+          const t = i / rate;
+          const noise = Math.random() * 2 - 1;
+          const brightNoise = (noise - previousNoise) * 0.5;
+          previousNoise = noise;
+          let value;
+          if (drum === 0) {
+            const body = Math.sin(2 * Math.PI * 185 * t) + 0.4 * Math.sin(2 * Math.PI * 329 * t);
+            value = 0.63 * (0.6 * noise + 0.4 * brightNoise) * Math.exp(-27 * t) +
+              0.25 * body * Math.exp(-64 * t);
+          } else if (drum === 1) {
+            const metal = hatPartials.reduce((sum, frequency) => sum + Math.sin(2 * Math.PI * frequency * t), 0);
+            value = (0.29 * brightNoise + 0.045 * metal) * Math.exp(-58 * t);
+          } else {
+            const phase = 2 * Math.PI * (47 * t + 105 * (1 - Math.exp(-35 * t)) / 35);
+            value = 0.82 * Math.sin(phase) * Math.exp(-13 * t) + 0.13 * noise * Math.exp(-260 * t);
+          }
+          samples[i] = value * Math.min(1, t / 0.001, (duration - t) / 0.012);
+        }
+        return buffer;
+      });
+    }
+
+    function playDrum(session, index) {
+      const source = audio.createBufferSource();
+      source.buffer = drumSamples[index];
+      source.connect(audio.destination);
+      session.notes.add(source);
+      source.onended = () => {
+        session.notes.delete(source);
+        source.disconnect();
+      };
+      source.start();
+      for (const [i, zone] of zones.entries()) {
+        const pad = document.getElementById(zone.id + "-pad");
+        if (i === index) pad.setAttribute("aria-current", "step");
+        else pad.removeAttribute("aria-current");
+      }
+    }
+
+    function listenForHits(session, event) {
+      const time = performance.now();
+      const reading = motionValues(event);
+      const axes = session.kit.channels.map(({ column }) => reading[column - 2]);
+      if (axes.some(value => !Number.isFinite(value))) return;
+
+      if (!session.baseline) {
+        session.idle = session.idle.filter(sample => time - sample.time <= 800);
+        session.idle.push({ time, axes });
+        return;
+      }
+
+      const motion = axes.map((value, i) => value - session.baseline[i]);
+      const strength = motionStrength(motion, session.noise);
+      const sample = { time, motion, strength };
+      session.recent = session.recent.filter(previous => time - previous.time <= 125);
+      session.recent.push(sample);
+
+      if (session.peak) {
+        if (strength > session.peak.strength) session.peak = sample;
+        if (time - session.peak.time < 35 && time - session.onset < 65) return;
+        const signature = hitSignature(session.recent, session.peak.time, session.kit.channels);
+        const ranks = session.kit.signatures.map((profile, index) => ({
+          index, score: signatureSimilarity(signature, profile)
+        })).sort((a, b) => b.score - a.score);
+        if (ranks[0].score >= 0.6 && ranks[0].score - ranks[1].score >= 0.05) {
+          playDrum(session, ranks[0].index);
+        }
+        session.peak = null;
+        session.rearmAt = time + 35;
+        return;
+      }
+
+      if (strength < 3.5) {
+        session.armed = true;
+        // Follow slow settling of the phone between strokes.
+        for (const [i, value] of motion.entries()) session.baseline[i] += value * 0.025;
+      }
+      if (session.armed && time >= session.rearmAt && strength >= session.threshold) {
+        session.armed = false;
+        session.onset = time;
+        session.peak = sample;
+      }
+    }
+
+    function keepScreenAwake(session) {
+      navigator.wakeLock?.request("screen").then(lock => {
+        session.wakeLock = lock;
+        if (run !== session) releaseWakeLock(session);
+      }).catch(() => {});
+    }
+
+    ui.rock.addEventListener("click", async () => {
+      if (run || !kit) return;
+      const session = {
+        kit, notes: new Set(), idle: [], recent: [], armed: true, rearmAt: 0, playing: true
+      };
+      session.onMotion = event => listenForHits(session, event);
+      run = session;
+      ui.rock.hidden = true;
+      ui.start.disabled = true;
+      ui.analyze.disabled = true;
+      ui.stop.textContent = "Stop playing";
+      ui.stop.hidden = false;
+      ui.progress.value = 0;
+      try {
+        await audio.resume();
+        if (run !== session) return;
+        drumSamples ??= createDrumSamples();
+      } catch {
+        if (run === session) end(session, "Audio unavailable", "Check your browser’s sound settings, then tap Rock! to retry.");
+        return;
+      }
+
+      show("Place the book", "Put the book back and let the phone settle. Play after the tone.");
+      window.addEventListener("devicemotion", session.onMotion);
+      keepScreenAwake(session);
+      wait(session, setupMs, () => {
+        if (session.idle.length < 8) {
+          end(session, "No motion data", "Check your browser’s motion sensor settings, then tap Rock! to retry.");
+          return;
+        }
+        const baseline = session.kit.channels.map((_, i) => median(session.idle.map(sample => sample.axes[i])));
+        const samples = session.idle.map(({ axes }) => ({ motion: axes.map((value, i) => value - baseline[i]) }));
+        session.noise = motionNoise(samples, session.kit.channels);
+        const strengths = samples.map(sample => motionStrength(sample.motion, session.noise));
+        const activity = median(strengths);
+        session.threshold = Math.max(6, activity + 6 * 1.4826 * median(strengths.map(value => Math.abs(value - activity))));
+        wait(session, tones(session, 1), () => {
+          session.idle = [];
+          session.baseline = baseline;
+          ui.progress.value = 1;
+          show("Playing", "Snare left, hi-hat on the book, bass right.");
+        }, false);
+      });
     });
 
     function cue(session, index) {
@@ -362,9 +530,11 @@
       session.onMotion = event => record(session, event);
       run = session;
       completed = [];
+      kit = null;
       ui.start.disabled = true;
       ui.download.hidden = true;
       ui.analyze.hidden = true;
+      ui.rock.hidden = true;
       ui.profiles.hidden = true;
       ui["profile-list"].replaceChildren();
       ui.counts.hidden = true;
@@ -387,21 +557,23 @@
       }
 
       window.addEventListener("devicemotion", session.onMotion);
+      ui.stop.textContent = "Cancel calibration";
       ui.stop.hidden = false;
       show("Place the book", "Center it over the phone. Wait for one tone before tapping the snare.");
-      navigator.wakeLock?.request("screen").then(lock => {
-        session.wakeLock = lock;
-        if (run !== session) releaseWakeLock(session);
-      }).catch(() => {});
+      keepScreenAwake(session);
       wait(session, setupMs, () => cue(session, 0));
     });
 
     ui.stop.addEventListener("click", () => {
-      if (run) end(run, "Calibration canceled", "Start again when the phone and book are ready.");
+      if (!run) return;
+      if (run.playing) end(run, "Playing stopped", "Tap Rock! to play again with the same profiles.");
+      else end(run, "Calibration canceled", "Start again when the phone and book are ready.");
     });
 
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden && run) end(run, "Calibration interrupted", "Keep this page open and the screen awake while recording. Start again to capture all three zones.");
+      if (!document.hidden || !run) return;
+      if (run.playing) end(run, "Playing paused", "Keep this page visible while playing. Tap Rock! to resume.");
+      else end(run, "Calibration interrupted", "Keep this page open and the screen awake while recording. Start again to capture all three zones.");
     });
 
     ui.download.addEventListener("click", () => {
