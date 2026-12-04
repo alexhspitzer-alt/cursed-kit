@@ -37,6 +37,8 @@
     progress { display: block; width: 100%; height: .55rem; margin: 1rem 0; accent-color: var(--accent); }
     button { font: inherit; font-weight: 700; border-radius: .5rem; border: 1px solid transparent; min-height: 3rem; padding: .6rem 1rem; cursor: pointer; }
     #start, #analyze, #rock { width: 100%; color: #171819; background: var(--accent); }
+    #adaptive-options { display: block; margin: .25rem 0 .8rem; color: var(--muted); }
+    #adaptive-options input { accent-color: var(--accent); }
     #analyze, #rock { margin-bottom: .55rem; }
     .panel:has(#analyze:not([hidden])) #start,
     .panel:has(#rock:not([hidden])) #analyze { border-color: var(--border); background: transparent; color: inherit; }
@@ -124,6 +126,7 @@
         <p class="hint">Wait until each cue finishes. You have six seconds to make four light, evenly spaced taps, about one per second. Then hold still and listen for the next cue.</p>
       </details>
       <progress id="progress" aria-label="Current step progress" max="1" value="0"></progress>
+      <label id="adaptive-options" hidden><input id="adaptive" type="checkbox" autocomplete="off"> Adaptive calibration</label>
       <button id="rock" type="button" hidden>Rock!</button>
       <button id="analyze" type="button" hidden>Calculate hit profiles</button>
       <button id="start" type="button">Start calibration</button>
@@ -149,13 +152,14 @@
     const toneSeconds = 0.12;
     const toneSpacing = 0.23;
     const fields = ["stage", "seconds", "instruction", "progress", "start", "stop", "download", "counts",
-      "analyze", "rock", "profiles", "profile-status", "profile-list"];
+      "analyze", "rock", "adaptive", "adaptive-options", "profiles", "profile-status", "profile-list"];
     const ui = Object.fromEntries(fields.map(id => [id, document.getElementById(id)]));
     let audio;
     let run;
     let completed = [];
     let kit;
     let drumSamples;
+    ui.adaptive.checked = false;
 
     function show(title, instruction) {
       ui.stage.textContent = title;
@@ -416,7 +420,12 @@
       });
       const allReady = profiles.every(profile => profile.signature);
       const checks = allReady ? profiles.map((_, i) => matchingHits(profiles, i)) : [];
-      kit = allReady ? { channels, signatures: profiles.map(profile => profile.signature) } : null;
+      kit = allReady ? {
+        channels, signatures: profiles.map(profile => profile.signature),
+        alternatives: new Array(zones.length).fill(null),
+        candidates: new Array(zones.length).fill(null)
+      } : null;
+      ui["adaptive-options"].hidden = !kit;
       ui.rock.hidden = !kit;
       ui["profile-list"].replaceChildren();
       for (const [index, zone] of zones.entries()) {
@@ -498,6 +507,44 @@
       }
     }
 
+    function rankZones(profiles, score) {
+      return profiles.map((profile, index) => ({ index, score: score(profile, index) }))
+        .sort((a, b) => b.score - a.score);
+    }
+
+    function learnFromRebound(kit, signature, played) {
+      if (!signature.rebound) return;
+      // Trust only rebounds measured during calibration as labels for new examples.
+      const reboundRank = rankZones(kit.signatures, profile =>
+        profile.rebound ? dot(signature.rebound, profile.rebound) : -Infinity
+      );
+      const [teacher, runnerUp] = reboundRank;
+      if (!Number.isFinite(runnerUp.score) || teacher.score < 0.82 ||
+        teacher.score - runnerUp.score < 0.18 || teacher.index === played) return;
+
+      const combined = rankZones(kit.signatures, profile => signatureSimilarity(signature, profile));
+      if (combined[0].index !== teacher.index || combined[0].score - combined[1].score < 0.05) return;
+
+      const index = teacher.index;
+      if (kit.alternatives[index]) return;
+      const examples = kit.candidates[index];
+      if (!examples || examples.some(example => dot(example, signature.impact) < 0.9)) {
+        kit.candidates[index] = [signature.impact];
+        return;
+      }
+      examples.push(signature.impact);
+      if (examples.length === 3) {
+        // Keep the original profile intact and allow just one learned onset per zone.
+        kit.alternatives[index] = averageDirection(examples);
+        kit.candidates[index] = null;
+      }
+    }
+
+    ui.adaptive.addEventListener("change", () => {
+      kit?.candidates.fill(null);
+      if (run?.playing) run.pending = null;
+    });
+
     function listenForHits(session, event) {
       const time = performance.now();
       const reading = motionValues(event);
@@ -516,30 +563,39 @@
       session.recent = session.recent.filter(previous => time - previous.time <= 180);
       session.recent.push(sample);
 
-      if (session.peak) {
-        if (time - session.onset < reboundEndMs) return;
-        const signature = hitSignature(session.recent, session.onset, session.kit.channels);
-        const ranks = session.kit.signatures.map((profile, index) => ({
-          index, score: signatureSimilarity(signature, profile)
-        })).sort((a, b) => b.score - a.score);
-        if (ranks[0].score >= 0.6 && ranks[0].score - ranks[1].score >= 0.05) {
-          playDrum(session, ranks[0].index);
-        }
-        session.peak = null;
-        session.rearmAt = time + 35;
-        return;
-      }
-
       if (strength < 3.5) {
         session.armed = true;
         // Follow slow settling of the phone between strokes.
         for (const [i, value] of motion.entries()) session.baseline[i] += value * 0.025;
       }
-      if (session.armed && time >= session.rearmAt && strength >= session.threshold) {
-        session.armed = false;
-        session.onset = hitOnset(session.recent, time, session.threshold);
-        session.peak = sample;
+      const triggered = session.armed && time >= session.rearmAt && strength >= session.threshold;
+      const onset = triggered ? hitOnset(session.recent, time, session.threshold) : null;
+
+      const pending = session.pending;
+      if (pending && (triggered || time - pending.onset >= reboundEndMs)) {
+        const samples = triggered ? session.recent.filter(previous => previous.time < onset) : session.recent;
+        if (samples.some(previous => previous.time === pending.onset)) {
+          learnFromRebound(session.kit, hitSignature(samples, pending.onset, session.kit.channels), pending.played);
+        }
+        session.pending = null;
       }
+
+      if (!triggered) return;
+      session.armed = false;
+      session.rearmAt = time + 65;
+      const first = session.recent.find(previous => previous.time === onset);
+      const impact = normalize(first.motion.map((value, i) => value / session.kit.channels[i].scale));
+      const adaptive = ui.adaptive.checked;
+      const ranks = rankZones(session.kit.signatures, (profile, index) => {
+        const original = dot(impact, profile.impact);
+        const alternative = adaptive && session.kit.alternatives[index];
+        // Require a learned onset to beat the original profiles by a little extra.
+        return alternative ? Math.max(original, dot(impact, alternative) - 0.02) : original;
+      });
+      const [best, next] = ranks;
+      const played = best.score >= 0.6 && best.score - next.score >= 0.05 ? best.index : -1;
+      if (played !== -1) playDrum(session, played);
+      if (adaptive) session.pending = { onset, played };
     }
 
     function keepScreenAwake(session) {
@@ -630,6 +686,7 @@
       completed = [];
       document.getElementById("cue-guide").open = false;
       kit = null;
+      ui["adaptive-options"].hidden = true;
       ui.start.disabled = true;
       ui.download.hidden = true;
       ui.analyze.hidden = true;
