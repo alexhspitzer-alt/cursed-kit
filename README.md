@@ -10,17 +10,21 @@ Open the [calibration page](https://alexhspitzer-alt.github.io/cursed-kit/) on y
 2. Place a lightweight hardcover book over the phone, centered so it covers the screen and edges. Keep the same phone and book position throughout the test.
 3. Use light taps with your sticks. Tap the mattress or carpet just beyond the book on either side, and tap the middle of the book for the top zone. Keep the sticks away from exposed parts of the phone.
 
-| Zone | Where to tap |
+| Drum | Where to tap |
 | --- | --- |
-| Left | The mattress or carpet just left of the book |
-| Top | The center of the book |
-| Right | The mattress or carpet just right of the book |
+| Snare | The mattress or carpet just left of the book |
+| Hi-hat | The center of the book |
+| Bass | The mattress or carpet just right of the book |
 
 ## Calibrate
 
 1. Tap **Start calibration** and center the book over the phone during the five-second countdown.
-2. After **one tone**, tap the center of the book four times for **snare**.
-3. After **two tones**, tap the surface to the left of the book four times for **hi-hat**.
+2. After **one tone**, tap the surface to the left of the book four times for **snare**.
+3. After **two tones**, tap the center of the book four times for **hi-hat**.
 4. After **three tones**, tap the surface to the right of the book four times for **bass**.
 
-You have six seconds after each cue. After the last window, lift the book and tap **Download sensor log (CSV)**. The log tags each sample by zone and records the accelerometer and gyroscope readings your browser supplies. The samples stay on your phone. The page collects calibration data for this experiment without classifying taps or playing percussion yet.
+You have six seconds after each cue. Space the four taps out and let the phone settle between taps.
+
+After the last window, lift the book and tap **Calculate hit profiles**. The page looks for four distinct motion peaks per zone and averages their sensor patterns. It also checks how often each tap matches its own zone using the other taps. If a zone has a different number of candidate taps or the signatures overlap, run calibration again.
+
+**Download sensor log (CSV)** saves the raw samples tagged by zone. All analysis happens on your phone.
