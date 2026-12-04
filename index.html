@@ -18,6 +18,9 @@
     * { box-sizing: border-box; }
     body { margin: 0; }
     main { width: min(100% - 2rem, 36rem); margin: 0 auto; padding: clamp(2rem, 8vw, 5rem) 0; }
+    .setup { margin: 0 0 1rem; }
+    .setup svg { display: block; width: 100%; }
+    .setup figcaption { margin-top: .5rem; color: var(--muted); font-size: .9rem; line-height: 1.5; }
     header { margin-bottom: 2rem; }
     h1 { font-size: clamp(3.5rem, 13vw, 6.5rem); line-height: .92; letter-spacing: -.075em; margin: 0 0 1rem; }
     h2 { margin: 0; font-size: 1.55rem; }
@@ -59,9 +62,47 @@
       <p>Lay your phone faceup on a mattress or carpet with its top pointing away from you. Turn up the volume and have a lightweight hardcover book and your sticks ready.</p>
     </header>
 
+    <figure class="setup">
+      <svg viewBox="0 0 480 270" role="img" aria-labelledby="setup-title setup-desc">
+        <title id="setup-title">Cursed Kit setup seen from above</title>
+        <desc id="setup-desc">A faceup phone is completely under the book. Tap above the phone in the upper third of the book for hi-hat. Tap the surface just left of the book for snare and just right for bass.</desc>
+        <rect x="1" y="1" width="478" height="268" rx="16" fill="#222423" stroke="#45443f"/>
+        <text x="240" y="29" fill="#bcb8af" font-size="15" text-anchor="middle">↑ Away from you</text>
+        <rect x="148" y="44" width="184" height="204" rx="8" fill="#324741" stroke="#91aea0" stroke-width="2"/>
+        <path d="M160 46v200" stroke="#91aea0" opacity=".5"/>
+        <path d="M163 112h168" stroke="#91aea0" stroke-dasharray="3 5" opacity=".7"/>
+        <rect x="204" y="122" width="72" height="115" rx="11" fill="#171819" fill-opacity=".28" stroke="#d4e4db" stroke-width="2" stroke-dasharray="5 4"/>
+        <text x="240" y="174" fill="#f4efe6" font-size="14" text-anchor="middle"><tspan x="240">Phone</tspan><tspan x="240" dy="17">under book</tspan></text>
+        <text x="299" y="230" fill="#d4e4db" font-size="13" text-anchor="middle">Book</text>
+        <g transform="translate(240 70)" stroke="#f6ce63" stroke-width="2">
+          <ellipse cy="5" rx="28" ry="8" fill="#7e6227"/>
+          <ellipse rx="28" ry="8" fill="#bf933e"/>
+          <ellipse rx="9" ry="3" fill="#e6b953"/>
+          <path d="M0-2v-7" />
+        </g>
+        <g transform="translate(97 159)" stroke="#ebaa96" stroke-width="2">
+          <path d="M-26-2v15c0 15 52 15 52 0V-2" fill="#893e31"/>
+          <ellipse cy="-2" rx="26" ry="11" fill="#f7d9b8"/>
+          <path d="M-18 7v14m12-12v15M6 9v15m12-17v14" />
+        </g>
+        <g transform="translate(383 161)" stroke="#ebaa96" stroke-width="2">
+          <circle r="27" fill="#883f32"/>
+          <circle r="21" fill="#e9c7a7"/>
+          <circle cx="10" cy="8" r="5" fill="#3d302b"/>
+          <path d="M-18 20l-7 10m43-10 7 10" />
+        </g>
+        <g fill="#f4efe6" font-size="17" font-weight="700" text-anchor="middle">
+          <text x="240" y="102">Hi-hat</text>
+          <text x="97" y="216">Snare</text>
+          <text x="383" y="216">Bass</text>
+        </g>
+      </svg>
+      <figcaption>Keep the phone fully covered. Leave space above its top edge for the hi-hat strike in the upper third of the book.</figcaption>
+    </figure>
+
     <ul class="pads" aria-label="Tap zones">
       <li id="snare-pad"><strong>Snare</strong><span class="zone">Left of book · 1 tone</span></li>
-      <li id="hihat-pad"><strong>Hi-hat</strong><span class="zone">On the book · 2 tones</span></li>
+      <li id="hihat-pad"><strong>Hi-hat</strong><span class="zone">Upper third of book · 2 tones</span></li>
       <li id="bass-pad"><strong>Bass</strong><span class="zone">Right of book · 3 tones</span></li>
     </ul>
 
@@ -74,9 +115,9 @@
       <details open id="cue-guide">
         <summary>Calibration cues</summary>
         <ol>
-          <li>Turn up your media volume. Tap <strong>Start calibration</strong> and use the first <strong>5 seconds</strong> to center the book over the phone.</li>
+          <li>Turn up your media volume. Tap <strong>Start calibration</strong> and use the first <strong>5 seconds</strong> to place the book fully over the phone, leaving space above the phone for the hi-hat.</li>
           <li><strong>One beep:</strong> tap the surface just left of the book four times for snare.</li>
-          <li><strong>Two quick beeps:</strong> tap the center of the book four times for hi-hat.</li>
+          <li><strong>Two quick beeps:</strong> tap the upper third of the book just above the phone four times for hi-hat.</li>
           <li><strong>Three quick beeps:</strong> tap the surface just right of the book four times for bass.</li>
           <li><strong>Two beeps, pause, two beeps:</strong> calibration is done. Lift the book and tap <strong>Calculate hit profiles</strong>.</li>
         </ol>
@@ -100,7 +141,7 @@
   <script>
     const zones = [
       { id: "snare", name: "Snare", where: "the surface just left of the book", tones: 1 },
-      { id: "hihat", name: "Hi-hat", where: "the center of the book", tones: 2 },
+      { id: "hihat", name: "Hi-hat", where: "the upper third of the book just above the phone", tones: 2 },
       { id: "bass", name: "Bass", where: "the surface just right of the book", tones: 3 }
     ];
     const setupMs = 5000;
@@ -510,7 +551,7 @@
           session.idle = [];
           session.baseline = baseline;
           ui.progress.value = 1;
-          show("Playing", "Snare left, hi-hat on the book, bass right.");
+          show("Playing", "Snare left, hi-hat on the upper third of the book, bass right.");
         }, false);
       });
     });
@@ -579,7 +620,7 @@
       window.addEventListener("devicemotion", session.onMotion);
       ui.stop.textContent = "Cancel calibration";
       ui.stop.hidden = false;
-      show("Place the book", "Center it over the phone. Wait for one tone before tapping the snare.");
+      show("Place the book", "Cover the phone fully, leaving space above its top edge. Wait for one tone before tapping the snare.");
       keepScreenAwake(session);
       wait(session, setupMs, () => cue(session, 0));
     });
