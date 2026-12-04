@@ -27,4 +27,8 @@ You have six seconds after each cue. Space the four taps out and let the phone s
 
 After the last window, lift the book and tap **Calculate hit profiles**. The page looks for four distinct motion peaks per zone and averages their sensor patterns. It also checks how often each tap matches its own zone using the other taps. If a zone has a different number of candidate taps or the signatures overlap, run calibration again.
 
+## Play
+
+Once the app has a profile for each zone, tap **Rock!**, put the book back in the same position, and wait for the tone. Tap left for snare, on the book for hi-hat, and right for bass. The app plays a built-in drum sample when a motion event matches a zone clearly enough. **Stop playing** keeps your profiles ready for another run.
+
 **Download sensor log (CSV)** saves the raw samples tagged by zone. All analysis happens on your phone.
